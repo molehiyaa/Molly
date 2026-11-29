@@ -1,0 +1,39 @@
+name: Build Molly Vox (macOS)
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Find project folder
+        run: |
+          F=$(find . -name CMakeLists.txt -not -path "./.git/*" | head -n1)
+          echo "Found: $F"
+          if [ -z "$F" ]; then echo "CMakeLists.txt missing! Files:"; ls -R | head -60; exit 1; fi
+          echo "ROOT=$(dirname "$F")" >> "$GITHUB_ENV"
+      - name: Tools
+        run: |
+          command -v cmake || brew install cmake
+          cmake --version
+      - name: Build (Universal) and package
+        run: |
+          cd "$ROOT"
+          ls
+          S=.; [ -f scripts/build_core.sh ] && S=scripts
+          bash "$S/build_core.sh"
+          bash "$S/make_pkg.sh"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MollyVox-VST3
+          path: ${{ env.ROOT }}/dist/MollyVox-vst3.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MollyVox-AU
+          path: ${{ env.ROOT }}/dist/MollyVox-component.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MollyVox-Installer
+          path: ${{ env.ROOT }}/dist/MollyVox-Installer.pkg
