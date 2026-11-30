@@ -6,8 +6,8 @@ on:
 
 jobs:
   build:
-    runs-on: macos-latest          # <--- DÜZELTİLDİ (tek "runs-on:")
-    timeout-minutes: 30
+    runs-on: macos-13            # <--- DEĞİŞTİ: Intel runner (kapasite sorunu yok)
+    timeout-minutes: 45          # <--- Intel'de biraz daha yavaş olabilir, süre artırıldı
     env:
       BUILD_DIR: build
 
@@ -29,19 +29,16 @@ jobs:
       - name: Build
         run: cmake --build ${{ env.BUILD_DIR }} --config Release --parallel $(sysctl -n hw.ncpu)
 
-      - name: List Build Output (Debug için)
+      - name: List Build Output
         run: ls -la ${{ env.BUILD_DIR }}/Release/
 
       - name: Package Artifacts (Zip'le)
         run: |
           mkdir -p dist
-          # VST3
           cp -R "${{ env.BUILD_DIR }}/Release/Molly.vst3" dist/
           ditto -c -k --keepParent dist/Molly.vst3 dist/Molly-vst3.zip
-          # AU Component
           cp -R "${{ env.BUILD_DIR }}/Release/Molly.component" dist/
           ditto -c -k --keepParent dist/Molly.component dist/Molly-component.zip
-          # Standalone App (varsa)
           if [ -d "${{ env.BUILD_DIR }}/Release/Molly.app" ]; then
             cp -R "${{ env.BUILD_DIR }}/Release/Molly.app" dist/
             ditto -c -k --keepParent dist/Molly.app dist/Molly-standalone.zip
@@ -55,3 +52,4 @@ jobs:
             dist/Molly-vst3.zip
             dist/Molly-component.zip
             dist/Molly-standalone.zip
+          
