@@ -3,37 +3,55 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
+
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: macos-14  # 15 yerine 14 (daha kararlı)
+    timeout-minutes: 30
+    env:
+      BUILD_DIR: build   # Kök klasörde build klasörü oluşturacak
+
     steps:
       - uses: actions/checkout@v4
-      - name: Find project folder
+
+      - name: Setup & Install CMake
         run: |
-          F=$(find . -name CMakeLists.txt -not -path "./.git/*" | head -n1)
-          echo "Found: $F"
-          if [ -z "$F" ]; then echo "CMakeLists.txt missing! Files:"; ls -R | head -60; exit 1; fi
-          echo "ROOT=$(dirname "$F")" >> "$GITHUB_ENV"
-      - name: Tools
-        run: |
-          command -v cmake || brew install cmake
+          brew list cmake &>/dev/null || brew install cmake
           cmake --version
-      - name: Build (Universal) and package
+
+      - name: Configure (Release + Universal)
         run: |
-          cd "$ROOT"
-          ls
-          S=.; [ -f scripts/build_core.sh ] && S=scripts
-          bash "$S/build_core.sh"
-          bash "$S/make_pkg.sh"
-      - uses: actions/upload-artifact@v4
+          cmake -B ${{ env.BUILD_DIR }} \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0
+
+      - name: Build
+        run: cmake --build ${{ env.BUILD_DIR }} --config Release --parallel $(sysctl -n hw.ncpu)
+
+      - name: List Build Output (Debug için)
+        run: ls -la ${{ env.BUILD_DIR }}/Release/
+
+      - name: Package Artifacts (Zip'le)
+        run: |
+          mkdir -p dist
+          # VST3
+          cp -R "${{ env.BUILD_DIR }}/Release/Molly.vst3" dist/
+          ditto -c -k --keepParent dist/Molly.vst3 dist/Molly-vst3.zip
+          # AU Component
+          cp -R "${{ env.BUILD_DIR }}/Release/Molly.component" dist/
+          ditto -c -k --keepParent dist/Molly.component dist/Molly-component.zip
+          # Standalone App (varsa)
+          if [ -d "${{ env.BUILD_DIR }}/Release/Molly.app" ]; then
+            cp -R "${{ env.BUILD_DIR }}/Release/Molly.app" dist/
+            ditto -c -k --keepParent dist/Molly.app dist/Molly-standalone.zip
+          fi
+
+      - name: Upload Artifacts
+        uses: actions/upload-artifact@v4
         with:
-          name: Molly-VST3
-          path: ${{ env.ROOT }}/dist/Molly-vst3.zip
-      - uses: actions/upload-artifact@v4
-        with:
-          name: Molly-AU
-          path: ${{ env.ROOT }}/dist/Molly-component.zip
-      - uses: actions/upload-artifact@v4
-        with:
-          name: Molly-Installer
-          path: ${{ env.ROOT }}/dist/Molly-Installer.pkg
+          name: Molly-macOS-Universal
+          path: |
+            dist/Molly-vst3.zip
+            dist/Molly-component.zip
+            dist/Molly-standalone.zip
