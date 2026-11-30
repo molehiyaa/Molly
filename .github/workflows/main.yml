@@ -6,7 +6,7 @@ on:
 
 jobs:
   build:
-    runs-on: macos-14  # 15 yerine 14 (daha kararlı)
+    runs-on: runs-on: macos-latest
     timeout-minutes: 30
     env:
       BUILD_DIR: build   # Kök klasörde build klasörü oluşturacak
