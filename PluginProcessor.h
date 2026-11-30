@@ -44,6 +44,11 @@ public:
     juce::AudioProcessorValueTreeState apvts;
     std::atomic<float> levelL { 0.f }, levelR { 0.f };
 
+    // live data for the animated GUI (written on the audio thread, read by the editor)
+    std::atomic<float> visTuneMidi { 0.f }, visTuneTarget { 0.f }, visGr { 0.f }, visRiser { 0.f }, visStutter { 0.f };
+    std::array<std::atomic<float>, 256> scope {};
+    std::atomic<int> scopePos { 0 };
+
 private:
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
     void readSettings();

@@ -27,6 +27,8 @@ struct Settings
     bool  chorusOn = false; float chorusRate = 0.8f, chorusDepth = 40, chorusMix = 30;
     bool  delayOn = false;  int delayDiv = 1; float delayFb = 35, delayMix = 25;
     bool  verbOn = false;   float verbSize = 50, verbDamp = 50, verbMix = 20;
+    bool  stutterOn = false; int stutterRate = 2, stutterRepeats = 2; float stutterGate = 100, stutterMix = 100;
+    bool  riserOn = false, riserTrig = false; int riserType = 2, riserLen = 1; float riserLevelDb = -12, riserTone = 60;
     bool  limitOn = true;   float limitCeilDb = -1;
 };
 
@@ -50,6 +52,15 @@ struct Biquad
     {
         b0 = (float) (B0 / A0); b1 = (float) (B1 / A0); b2 = (float) (B2 / A0);
         a1 = (float) (A1 / A0); a2 = (float) (A2 / A0);
+    }
+
+    double magnitude (double sr, double f) const
+    {
+        const double w = 2.0 * kPi * f / sr;
+        const double c1 = std::cos (w), s1 = std::sin (w), c2 = std::cos (2 * w), s2 = std::sin (2 * w);
+        const double nr = b0 + b1 * c1 + b2 * c2, ni = -(b1 * s1 + b2 * s2);
+        const double dr = 1 + a1 * c1 + a2 * c2,  di = -(a1 * s1 + a2 * s2);
+        return std::sqrt ((nr * nr + ni * ni) / (dr * dr + di * di + 1e-30));
     }
 
     static double fc (double sr, double f) { return std::min (std::max (f, 10.0), sr * 0.45); }
@@ -481,6 +492,8 @@ public:
     }
 
     int latency() const { return latencySamples; }
+    float detectedMidi() const { return voiced ? lastMidi : 0.f; }
+    float targetMidi() const   { return voiced ? lastTarget : 0.f; }
 
     void process (float& l, float& r, bool enabled, int key, int scale, float speedMs, float amountPct)
     {
@@ -618,7 +631,9 @@ private:
             unvoicedHops = 0;
             voiced = true;
             const float midi = 69.f + 12.f * std::log2 (f0 / 440.f);
-            const float ct = (nearestNote (midi, key, scale) - midi) * (amountPct * 0.01f);
+            lastMidi = midi;
+            lastTarget = nearestNote (midi, key, scale);
+            const float ct = (lastTarget - midi) * (amountPct * 0.01f);
             const float alpha = speedMs <= 0.5f ? 1.f : 1.f - std::exp (-(float) hop / ((float) sr * speedMs * 0.001f));
             corr += alpha * (ct - corr);
         }
@@ -633,8 +648,141 @@ private:
     int winN = 1440, mask = 0, latencySamples = 722, D = 3, W = 448, minLag = 20, maxLag = 228, histLen = 680, hop = 352;
     std::vector<float> ring[2], decRing, tmp, cmnd;
     int wpos = 0, decPos = 0, decCount = 0, hopCount = 0, unvoicedHops = 0;
+    float lastMidi = 0.f, lastTarget = 0.f;
     float decAcc = 0.f, phase = 0.f, corr = 0.f, ratio = 1.f, shiftMix = 0.f, mixCoef = 0.01f, ratioCoef = 0.05f;
     bool voiced = false;
+};
+
+//==============================================================================
+// Beat-repeat stutter: passes one slice live while recording it, then repeats it N times.
+struct Stutter
+{
+    double sr = 48000;
+    std::vector<float> buf[2];
+    int cap = 0, S = 6000, repeats = 3, cyc = 0, fadeN = 96;
+    float gate = 1.f, mix = 1.f;
+
+    void prepare (double s)
+    {
+        sr = s;
+        cap = (int) (2.3 * sr);
+        buf[0].assign ((size_t) cap, 0.f);
+        buf[1].assign ((size_t) cap, 0.f);
+        fadeN = std::max (16, (int) (0.002 * sr));
+        cyc = 0;
+    }
+    void reset() { cyc = 0; }
+    void set (int rate, double bpm, int repeatsIdx, float gatePct, float mixPct)
+    {
+        static const float beats[4] { 1.0f, 0.5f, 0.25f, 0.125f };
+        static const int counts[6] { 1, 2, 3, 4, 6, 8 };
+        const double b = std::max (40.0, std::min (300.0, bpm));
+        S = std::max (64, std::min (cap - 1, (int) (beats[std::max (0, std::min (3, rate))] * 60.0 / b * sr)));
+        repeats = counts[std::max (0, std::min (5, repeatsIdx))];
+        gate = gatePct * 0.01f;
+        mix = mixPct * 0.01f;
+    }
+    float cyclePhase() const
+    {
+        const int total = S * (1 + repeats);
+        return total > 0 ? (float) cyc / (float) total : 0.f;
+    }
+    void process (float& l, float& r)
+    {
+        const int total = S * (1 + repeats);
+        if (cyc >= total) cyc = 0;
+        float ol = l, orr = r;
+        if (cyc < S)
+        {
+            buf[0][(size_t) cyc] = l;
+            buf[1][(size_t) cyc] = r;
+        }
+        else
+        {
+            const int i = (cyc - S) % S;
+            float g = 1.f;
+            if (i < fadeN)               g = (float) i / (float) fadeN;
+            else if (i > S - 1 - fadeN)  g = (float) (S - 1 - i) / (float) fadeN;
+            if ((float) i > gate * (float) S) g = 0.f;
+            ol = buf[0][(size_t) i] * g;
+            orr = buf[1][(size_t) i] * g;
+        }
+        ++cyc;
+        l += (ol - l) * mix;
+        r += (orr - r) * mix;
+    }
+};
+
+//==============================================================================
+// Riser: noise sweep and/or siren that builds while the trigger is held.
+struct Riser
+{
+    double sr = 48000;
+    float p = 0.f, gate = 0.f, sph = 0.f, ic1[2] { 0, 0 }, ic2[2] { 0, 0 };
+    float inc = 1e-5f, level = 0.25f, toneMax = 9000.f, gateAtk = 0.01f, gateRel = 0.001f;
+    int type = 2;
+    bool trig = false;
+    uint32_t rng[2] { 0x12345678u, 0x9e3779b9u };
+
+    void prepare (double s) { sr = s; gateAtk = coefMs (sr, 40.f); gateRel = coefMs (sr, 150.f); reset(); }
+    void reset() { p = 0.f; gate = 0.f; sph = 0.f; ic1[0] = ic1[1] = ic2[0] = ic2[1] = 0.f; }
+    void set (bool trigger, int t, int lenIdx, double bpm, float levelDb, float tonePct)
+    {
+        static const float bars[4] { 1.f, 2.f, 4.f, 8.f };
+        const double b = std::max (40.0, std::min (300.0, bpm));
+        const double sec = bars[std::max (0, std::min (3, lenIdx))] * 4.0 * 60.0 / b;
+        inc = (float) (1.0 / (std::max (sec, 0.25) * sr));
+        trig = trigger; type = t;
+        level = dbToGain (levelDb);
+        toneMax = 3000.f + 13000.f * tonePct * 0.01f;
+    }
+    float progress() const { return gate > 0.01f ? p : 0.f; }
+
+    static inline float noise (uint32_t& s)
+    {
+        s ^= s << 13; s ^= s >> 17; s ^= s << 5;
+        return (float) (int32_t) s * (1.0f / 2147483648.0f);
+    }
+    inline float highpass (int ch, float x, float g, float k)
+    {
+        const float a1 = 1.f / (1.f + g * (g + k)), a2 = g * a1, a3 = g * a2;
+        const float v3 = x - ic2[ch];
+        const float v1 = a1 * ic1[ch] + a2 * v3;
+        const float v2 = ic2[ch] + a2 * ic1[ch] + a3 * v3;
+        ic1[ch] = 2.f * v1 - ic1[ch];
+        ic2[ch] = 2.f * v2 - ic2[ch];
+        return x - k * v1 - v2;
+    }
+    void process (float& l, float& r)
+    {
+        if (trig) { p = std::min (1.f, p + inc); gate += gateAtk * (1.f - gate); }
+        else
+        {
+            gate += gateRel * (0.f - gate);
+            if (gate < 0.0005f) { gate = 0.f; p = 0.f; ic1[0] = ic1[1] = ic2[0] = ic2[1] = 0.f; }
+        }
+        if (gate <= 0.f) return;
+
+        const float amp = p * p * (0.2f + 0.8f * p);
+        const float fmin = 150.f;
+        const float fc = fmin * std::exp (p * std::log (toneMax / fmin));
+        const float g = std::tan (kPi * std::min (fc, (float) sr * 0.45f) / (float) sr);
+        const float nl = highpass (0, noise (rng[0]), g, 0.7f);
+        const float nr = highpass (1, noise (rng[1]), g, 0.7f);
+
+        sph += 220.f * std::exp2 (3.2f * p) / (float) sr;
+        sph -= std::floor (sph);
+        const float siren = std::sin (2.f * kPi * sph);
+
+        float oL, oR;
+        if (type == 0)      { oL = nl * 0.6f; oR = nr * 0.6f; }
+        else if (type == 1) { oL = oR = siren * 0.5f; }
+        else                { oL = 0.5f * nl + 0.35f * siren; oR = 0.5f * nr + 0.35f * siren; }
+
+        const float k = amp * level * gate;
+        l += oL * k;
+        r += oR * k;
+    }
 };
 
 //==============================================================================
@@ -647,7 +795,8 @@ public:
         tune.prepare (sr);
         gate.prepare (sr); eq.prepare (sr); comp.prepare (sr); deess.prepare (sr);
         doubler.prepare (sr); chorus.prepare (sr); delay.prepare (sr); verb.prepare (sr); limiter.prepare (sr);
-        for (auto* s : { &swGate, &swEq, &swComp, &swDeess, &swDrive, &swDouble, &swChorus, &swDelay, &swVerb, &swLimit }) s->prepare (sr);
+        stutter.prepare (sr); riser.prepare (sr);
+        for (auto* s : { &swGate, &swEq, &swComp, &swDeess, &swDrive, &swDouble, &swChorus, &swStutter, &swDelay, &swVerb, &swRiser, &swLimit }) s->prepare (sr);
         drive.reset();
         verb.reset(); delay.reset(); chorus.reset(); doubler.reset();
         smCoef = coefMs (sr, 10.f);
@@ -655,6 +804,9 @@ public:
     }
 
     int latencySamples() const { return tune.latency(); }
+
+    struct Vis { float tuneMidi = 0.f, tuneTarget = 0.f, grDb = 0.f, riser = 0.f, stutterPhase = 0.f; };
+    const Vis& vis() const { return vis_; }
 
     void process (float* L, float* R, int n, const Settings& s, double bpm)
     {
@@ -665,6 +817,8 @@ public:
         drive.set (s.driveDb, s.driveMix);
         doubler.set (s.doubleAmount, s.doubleTimeMs);
         chorus.set (s.chorusRate, s.chorusDepth, s.chorusMix);
+        stutter.set (s.stutterRate, bpm, s.stutterRepeats, s.stutterGate, s.stutterMix);
+        riser.set (s.riserTrig, s.riserType, s.riserLen, bpm, s.riserLevelDb, s.riserTone);
         delay.set (s.delayDiv, bpm, s.delayFb, s.delayMix);
         verb.set (s.verbSize, s.verbDamp, s.verbMix);
         limiter.set (s.limitCeilDb);
@@ -686,8 +840,10 @@ public:
             run (swDrive,  drive,   l, r, s.driveOn);
             run (swDouble, doubler, l, r, s.doubleOn);
             run (swChorus, chorus,  l, r, s.chorusOn);
+            run (swStutter, stutter, l, r, s.stutterOn);
             run (swDelay,  delay,   l, r, s.delayOn);
             run (swVerb,   verb,    l, r, s.verbOn);
+            run (swRiser,  riser,   l, r, s.riserOn);
 
             outG += smCoef * (outT - outG);
             l *= outG; r *= outG;
@@ -696,6 +852,12 @@ public:
 
             L[i] = l; R[i] = r;
         }
+
+        vis_.tuneMidi = tune.detectedMidi();
+        vis_.tuneTarget = tune.targetMidi();
+        vis_.grDb = swComp.act ? comp.grDb : 0.f;
+        vis_.riser = riser.progress();
+        vis_.stutterPhase = swStutter.act ? stutter.cyclePhase() : 0.f;
     }
 
 private:
@@ -714,8 +876,9 @@ private:
 
     double sr = 48000;
     Tune tune; Gate gate; EQ eq; Comp comp; DeEss deess; Drive drive; Doubler doubler; Chorus chorus;
-    PingPongDelay delay; Reverb verb; Limiter limiter;
-    Switch swGate, swEq, swComp, swDeess, swDrive, swDouble, swChorus, swDelay, swVerb, swLimit;
+    PingPongDelay delay; Reverb verb; Limiter limiter; Stutter stutter; Riser riser;
+    Switch swGate, swEq, swComp, swDeess, swDrive, swDouble, swChorus, swStutter, swDelay, swVerb, swRiser, swLimit;
+    Vis vis_;
     float smCoef = 0.01f, inG = 1.f, outG = 1.f;
 };
 

@@ -20,5 +20,9 @@ namespace PID
                               delayMix    { "delay_mix" };
     inline const juce::String verbOn      { "verb_on" },     verbSize    { "verb_size" },   verbDamp   { "verb_damp" },
                               verbMix     { "verb_mix" };
+    inline const juce::String stutterOn   { "stutter_on" },  stutterRate { "stutter_rate" }, stutterRepeats { "stutter_repeats" },
+                              stutterGate { "stutter_gate" }, stutterMix { "stutter_mix" };
+    inline const juce::String riserOn     { "riser_on" },    riserTrig   { "riser_trig" },  riserType  { "riser_type" },
+                              riserLen    { "riser_len" },   riserLevel  { "riser_level" }, riserTone  { "riser_tone" };
     inline const juce::String limitOn     { "limit_on" },    limitCeil   { "limit_ceil" };
 }

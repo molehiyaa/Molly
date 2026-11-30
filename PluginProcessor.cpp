@@ -76,6 +76,19 @@ juce::AudioProcessorValueTreeState::ParameterLayout MollyVoxProcessor::createLay
     addF (PID::verbDamp, "Verb Damp", 0.f, 100.f, 50.f, 1.f, "%");
     addF (PID::verbMix, "Verb Mix", 0.f, 100.f, 20.f, 1.f, "%");
 
+    addB (PID::stutterOn, "Stutter On", false);
+    addC (PID::stutterRate, "Stutter Rate", { "1/4", "1/8", "1/16", "1/32" }, 2);
+    addC (PID::stutterRepeats, "Stutter Repeats", { "1", "2", "3", "4", "6", "8" }, 2);
+    addF (PID::stutterGate, "Stutter Gate", 5.f, 100.f, 100.f, 1.f, "%");
+    addF (PID::stutterMix, "Stutter Mix", 0.f, 100.f, 100.f, 1.f, "%");
+
+    addB (PID::riserOn, "Riser On", false);
+    addB (PID::riserTrig, "Riser Trigger", false);
+    addC (PID::riserType, "Riser Type", { "Noise", "Siren", "Both" }, 2);
+    addC (PID::riserLen, "Riser Length", { "1 bar", "2 bars", "4 bars", "8 bars" }, 1);
+    addF (PID::riserLevel, "Riser Level", -30.f, 0.f, -12.f, 1.f, "dB");
+    addF (PID::riserTone, "Riser Tone", 0.f, 100.f, 60.f, 1.f, "%");
+
     addB (PID::limitOn, "Limit On", true);
     addF (PID::limitCeil, "Limit Ceiling", -12.f, 0.f, -1.f, 1.f, "dB");
 
@@ -135,6 +148,12 @@ void MollyVoxProcessor::readSettings()
 
     s.verbOn = b (PID::verbOn);  s.verbSize = f (PID::verbSize);  s.verbDamp = f (PID::verbDamp);  s.verbMix = f (PID::verbMix);
 
+    s.stutterOn = b (PID::stutterOn);  s.stutterRate = c (PID::stutterRate);  s.stutterRepeats = c (PID::stutterRepeats);
+    s.stutterGate = f (PID::stutterGate);  s.stutterMix = f (PID::stutterMix);
+
+    s.riserOn = b (PID::riserOn);  s.riserTrig = b (PID::riserTrig);  s.riserType = c (PID::riserType);
+    s.riserLen = c (PID::riserLen);  s.riserLevelDb = f (PID::riserLevel);  s.riserTone = f (PID::riserTone);
+
     s.limitOn = b (PID::limitOn);  s.limitCeilDb = f (PID::limitCeil);
 }
 
@@ -161,6 +180,27 @@ void MollyVoxProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
 
     levelL.store (buffer.getMagnitude (0, 0, n));
     levelR.store (buffer.getMagnitude (1, 0, n));
+
+    const auto& v = chain.vis();
+    visTuneMidi.store (v.tuneMidi);
+    visTuneTarget.store (v.tuneTarget);
+    visGr.store (v.grDb);
+    visRiser.store (v.riser);
+    visStutter.store (v.stutterPhase);
+
+    // output scope: one peak value per 128 samples
+    const float* l = buffer.getReadPointer (0);
+    const float* r = buffer.getReadPointer (1);
+    for (int i = 0; i < n; i += 128)
+    {
+        const int len = juce::jmin (128, n - i);
+        float m = 0.f;
+        for (int j = 0; j < len; ++j)
+            m = juce::jmax (m, std::fabs (l[i + j]), std::fabs (r[i + j]));
+        const int pos = scopePos.load (std::memory_order_relaxed);
+        scope[(size_t) pos].store (m, std::memory_order_relaxed);
+        scopePos.store ((pos + 1) & 255, std::memory_order_relaxed);
+    }
 }
 
 juce::AudioProcessorEditor* MollyVoxProcessor::createEditor() { return new MollyVoxEditor (*this); }
@@ -222,29 +262,87 @@ namespace
 {
     using PV = std::vector<std::pair<juce::String, float>>;
 
-    const char* const kPresetNames[] = { "Init", "Clean Vocal", "Trap Tune", "Wide & Dreamy", "Dark Hall", "Radio" };
+    const char* const kPresetNames[] =
+    {
+        "Init",
+        "Kush Clean",          "Terpene Air",        "Sativa Lift",        "Lifted Vocals",
+        "Green Crack Tune",    "OG Autotune",        "Sticky Icky Drive",  "Resin Crunch",
+        "Indica Dark Room",    "Late Night Session", "Hotbox Reverb",      "Smoke Break",
+        "Cloud 9",             "Zaza Wide",          "Mary Jane Double",   "Hash Echo",
+        "Blunt Radio",         "Rolling Paper Lo-Fi",
+        "Roll It Up Stutter",  "Munchies Chop",
+        "Dank Riser",          "Bong Hit Riser"
+    };
 
     PV presetValues (int i)
     {
         switch (i)
         {
-            case 1: return { { PID::gateOn, 1 }, { PID::eqOn, 1 }, { PID::eqHpf, 90 }, { PID::eqMid, 2 }, { PID::eqMidF, 3000 }, { PID::eqHigh, 3 },
-                             { PID::compOn, 1 }, { PID::compThresh, -20 }, { PID::compRatio, 3 }, { PID::compMakeup, 4 },
-                             { PID::deessOn, 1 }, { PID::verbOn, 1 }, { PID::verbSize, 40 }, { PID::verbMix, 12 } };
-            case 2: return { { PID::tuneOn, 1 }, { PID::tuneSpeed, 0 }, { PID::tuneAmount, 100 },
-                             { PID::compOn, 1 }, { PID::compRatio, 4 }, { PID::compThresh, -22 }, { PID::compMakeup, 5 },
-                             { PID::driveOn, 1 }, { PID::driveAmount, 6 }, { PID::driveMix, 30 },
-                             { PID::doubleOn, 1 }, { PID::doubleAmount, 40 },
-                             { PID::delayOn, 1 }, { PID::delayDiv, 1 }, { PID::delayFb, 30 }, { PID::delayMix, 20 },
-                             { PID::verbOn, 1 }, { PID::verbMix, 22 } };
-            case 3: return { { PID::eqOn, 1 }, { PID::eqHigh, 4 }, { PID::chorusOn, 1 }, { PID::chorusMix, 35 },
-                             { PID::doubleOn, 1 }, { PID::doubleAmount, 60 },
-                             { PID::delayOn, 1 }, { PID::delayDiv, 0 }, { PID::delayFb, 45 }, { PID::delayMix, 30 },
-                             { PID::verbOn, 1 }, { PID::verbSize, 80 }, { PID::verbMix, 35 } };
-            case 4: return { { PID::eqOn, 1 }, { PID::eqLow, 3 }, { PID::eqHigh, -4 }, { PID::compOn, 1 },
-                             { PID::verbOn, 1 }, { PID::verbSize, 85 }, { PID::verbDamp, 70 }, { PID::verbMix, 40 } };
-            case 5: return { { PID::eqOn, 1 }, { PID::eqHpf, 300 }, { PID::eqLow, -6 }, { PID::eqMid, 6 }, { PID::eqMidF, 1800 }, { PID::eqHigh, -3 },
-                             { PID::compOn, 1 }, { PID::compRatio, 6 }, { PID::driveOn, 1 }, { PID::driveAmount, 12 }, { PID::driveMix, 60 } };
+            case 1:  return { { PID::gateOn, 1 }, { PID::eqOn, 1 }, { PID::eqHpf, 90 }, { PID::eqMid, 2 }, { PID::eqMidF, 3000 }, { PID::eqHigh, 3 },
+                              { PID::compOn, 1 }, { PID::compThresh, -20 }, { PID::compRatio, 3 }, { PID::compMakeup, 4 },
+                              { PID::deessOn, 1 }, { PID::verbOn, 1 }, { PID::verbSize, 40 }, { PID::verbMix, 12 } };
+            case 2:  return { { PID::eqOn, 1 }, { PID::eqHpf, 100 }, { PID::eqHigh, 6 }, { PID::eqMid, 1.5f }, { PID::eqMidF, 4500 },
+                              { PID::compOn, 1 }, { PID::compThresh, -22 }, { PID::compRatio, 4 }, { PID::compMakeup, 5 },
+                              { PID::deessOn, 1 }, { PID::deessAmount, 55 }, { PID::verbOn, 1 }, { PID::verbSize, 35 }, { PID::verbMix, 10 } };
+            case 3:  return { { PID::eqOn, 1 }, { PID::eqHpf, 110 }, { PID::eqHigh, 4.5f }, { PID::eqLow, -2 },
+                              { PID::compOn, 1 }, { PID::compMakeup, 4 }, { PID::doubleOn, 1 }, { PID::doubleAmount, 35 },
+                              { PID::chorusOn, 1 }, { PID::chorusMix, 20 }, { PID::chorusRate, 0.5f },
+                              { PID::verbOn, 1 }, { PID::verbSize, 55 }, { PID::verbMix, 18 } };
+            case 4:  return { { PID::tuneOn, 1 }, { PID::tuneScale, 1 }, { PID::tuneSpeed, 35 },
+                              { PID::eqOn, 1 }, { PID::eqHigh, 5 }, { PID::compOn, 1 }, { PID::doubleOn, 1 }, { PID::doubleAmount, 45 },
+                              { PID::verbOn, 1 }, { PID::verbMix, 20 } };
+            case 5:  return { { PID::tuneOn, 1 }, { PID::tuneSpeed, 0 }, { PID::tuneAmount, 100 },
+                              { PID::compOn, 1 }, { PID::compRatio, 4 }, { PID::compThresh, -22 }, { PID::compMakeup, 5 },
+                              { PID::deessOn, 1 }, { PID::verbOn, 1 }, { PID::verbMix, 18 } };
+            case 6:  return { { PID::tuneOn, 1 }, { PID::tuneScale, 2 }, { PID::tuneSpeed, 4 },
+                              { PID::driveOn, 1 }, { PID::driveAmount, 4 }, { PID::driveMix, 25 },
+                              { PID::doubleOn, 1 }, { PID::doubleAmount, 40 },
+                              { PID::delayOn, 1 }, { PID::delayDiv, 1 }, { PID::delayFb, 30 }, { PID::delayMix, 20 },
+                              { PID::verbOn, 1 }, { PID::verbMix, 22 } };
+            case 7:  return { { PID::driveOn, 1 }, { PID::driveAmount, 14 }, { PID::driveMix, 60 },
+                              { PID::compOn, 1 }, { PID::compRatio, 5 }, { PID::compMakeup, 6 },
+                              { PID::eqOn, 1 }, { PID::eqLow, 2 }, { PID::eqHigh, -2 } };
+            case 8:  return { { PID::driveOn, 1 }, { PID::driveAmount, 20 }, { PID::driveMix, 70 },
+                              { PID::compOn, 1 }, { PID::compRatio, 8 }, { PID::compThresh, -24 }, { PID::compAttack, 3 },
+                              { PID::eqOn, 1 }, { PID::eqHpf, 140 }, { PID::eqMid, 3 }, { PID::eqMidF, 2200 }, { PID::deessOn, 1 } };
+            case 9:  return { { PID::eqOn, 1 }, { PID::eqLow, 3 }, { PID::eqHigh, -5 }, { PID::compOn, 1 },
+                              { PID::verbOn, 1 }, { PID::verbSize, 82 }, { PID::verbDamp, 75 }, { PID::verbMix, 38 } };
+            case 10: return { { PID::compOn, 1 }, { PID::compRatio, 3.5f }, { PID::eqOn, 1 }, { PID::eqHigh, -3 },
+                              { PID::delayOn, 1 }, { PID::delayDiv, 2 }, { PID::delayFb, 40 }, { PID::delayMix, 22 },
+                              { PID::verbOn, 1 }, { PID::verbSize, 70 }, { PID::verbDamp, 65 }, { PID::verbMix, 28 } };
+            case 11: return { { PID::verbOn, 1 }, { PID::verbSize, 92 }, { PID::verbDamp, 45 }, { PID::verbMix, 48 },
+                              { PID::delayOn, 1 }, { PID::delayDiv, 1 }, { PID::delayFb, 38 }, { PID::delayMix, 22 },
+                              { PID::compOn, 1 } };
+            case 12: return { { PID::eqOn, 1 }, { PID::eqHigh, -8 }, { PID::eqLow, 2 },
+                              { PID::verbOn, 1 }, { PID::verbSize, 88 }, { PID::verbDamp, 85 }, { PID::verbMix, 45 },
+                              { PID::delayOn, 1 }, { PID::delayDiv, 0 }, { PID::delayFb, 50 }, { PID::delayMix, 30 },
+                              { PID::chorusOn, 1 }, { PID::chorusMix, 25 } };
+            case 13: return { { PID::eqOn, 1 }, { PID::eqHigh, 4 }, { PID::chorusOn, 1 }, { PID::chorusMix, 35 },
+                              { PID::doubleOn, 1 }, { PID::doubleAmount, 60 },
+                              { PID::delayOn, 1 }, { PID::delayDiv, 0 }, { PID::delayFb, 45 }, { PID::delayMix, 30 },
+                              { PID::verbOn, 1 }, { PID::verbSize, 80 }, { PID::verbMix, 35 } };
+            case 14: return { { PID::doubleOn, 1 }, { PID::doubleAmount, 75 }, { PID::doubleTime, 28 },
+                              { PID::chorusOn, 1 }, { PID::chorusDepth, 55 }, { PID::chorusMix, 40 },
+                              { PID::delayOn, 1 }, { PID::delayDiv, 1 }, { PID::delayMix, 28 }, { PID::compOn, 1 },
+                              { PID::verbOn, 1 }, { PID::verbMix, 20 } };
+            case 15: return { { PID::doubleOn, 1 }, { PID::doubleAmount, 85 }, { PID::doubleTime, 18 },
+                              { PID::compOn, 1 }, { PID::eqOn, 1 }, { PID::eqHigh, 3 }, { PID::verbOn, 1 }, { PID::verbMix, 14 } };
+            case 16: return { { PID::delayOn, 1 }, { PID::delayDiv, 0 }, { PID::delayFb, 58 }, { PID::delayMix, 38 },
+                              { PID::eqOn, 1 }, { PID::eqHigh, -4 }, { PID::compOn, 1 }, { PID::verbOn, 1 }, { PID::verbMix, 15 } };
+            case 17: return { { PID::eqOn, 1 }, { PID::eqHpf, 300 }, { PID::eqLow, -6 }, { PID::eqMid, 6 }, { PID::eqMidF, 1800 }, { PID::eqHigh, -3 },
+                              { PID::compOn, 1 }, { PID::compRatio, 6 }, { PID::driveOn, 1 }, { PID::driveAmount, 12 }, { PID::driveMix, 60 } };
+            case 18: return { { PID::eqOn, 1 }, { PID::eqHpf, 400 }, { PID::eqHigh, -9 }, { PID::eqMid, 3 }, { PID::eqMidF, 1200 },
+                              { PID::driveOn, 1 }, { PID::driveAmount, 10 }, { PID::driveMix, 55 },
+                              { PID::chorusOn, 1 }, { PID::chorusRate, 0.3f }, { PID::chorusDepth, 70 }, { PID::chorusMix, 35 } };
+            case 19: return { { PID::stutterOn, 1 }, { PID::stutterRate, 2 }, { PID::stutterRepeats, 2 }, { PID::stutterMix, 100 },
+                              { PID::compOn, 1 }, { PID::verbOn, 1 }, { PID::verbMix, 15 } };
+            case 20: return { { PID::stutterOn, 1 }, { PID::stutterRate, 3 }, { PID::stutterRepeats, 4 }, { PID::stutterGate, 60 },
+                              { PID::delayOn, 1 }, { PID::delayDiv, 3 }, { PID::delayFb, 40 }, { PID::delayMix, 25 },
+                              { PID::driveOn, 1 }, { PID::driveMix, 25 } };
+            case 21: return { { PID::riserOn, 1 }, { PID::riserType, 2 }, { PID::riserLen, 1 }, { PID::riserLevel, -10 }, { PID::riserTone, 70 },
+                              { PID::compOn, 1 }, { PID::verbOn, 1 }, { PID::verbSize, 70 }, { PID::verbMix, 25 } };
+            case 22: return { { PID::riserOn, 1 }, { PID::riserType, 1 }, { PID::riserLen, 0 }, { PID::riserLevel, -8 }, { PID::riserTone, 50 },
+                              { PID::delayOn, 1 }, { PID::delayDiv, 1 }, { PID::delayMix, 20 } };
             default: return {};
         }
     }
