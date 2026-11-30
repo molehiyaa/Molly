@@ -6,8 +6,8 @@ on:
 
 jobs:
   build:
-    runs-on: macos-13            # <--- DEĞİŞTİ: Intel runner (kapasite sorunu yok)
-    timeout-minutes: 45          # <--- Intel'de biraz daha yavaş olabilir, süre artırıldı
+    runs-on: macos-latest            
+    timeout-minutes: 45          
     env:
       BUILD_DIR: build
 
