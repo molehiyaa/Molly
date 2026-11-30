@@ -57,3 +57,11 @@ target_link_libraries(Molly
         juce::juce_recommended_config_flags
         juce::juce_recommended_lto_flags
         juce::juce_recommended_warning_flags)
+        # --- EKLE BUNU ---
+# Build klasörüne kopyalama (CI için kolay erişim)
+set_target_properties(Molly PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/Release"
+    LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/Release"
+    ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/Release"
+)
+# -----------------
